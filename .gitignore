@@ -4,3 +4,5 @@
 .claude/
 .superpowers/
 .DS_Store
+/honeypotey
+.idea/
