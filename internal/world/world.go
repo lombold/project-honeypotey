@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"strings"
+	"time"
 )
 
 // Invented names. On 2026-12-17 none of their first words had a match in the
@@ -31,11 +32,13 @@ type World struct {
 	domain  string // unique name below the reserved .internal domain
 	key     []byte
 	block   cipher.Block
+	epoch   time.Time // dates in content count back from here
 }
 
 func New(seed, companyName string) *World {
 	key := sha256.Sum256([]byte("honeypotey\x00" + seed))
-	w := &World{Company: companyName, key: key[:]}
+	now := time.Now().UTC()
+	w := &World{Company: companyName, key: key[:], epoch: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)}
 	block, err := aes.NewCipher(w.MAC("credentials")[:16])
 	if err != nil {
 		panic(err) // only possible with a wrong key length
