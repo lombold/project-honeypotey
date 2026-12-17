@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -226,5 +227,48 @@ func TestBombServeContent(t *testing.T) {
 		if rec.Body.Len() > 12<<20 {
 			t.Errorf("%s: sent %d bytes", path, rec.Body.Len())
 		}
+	}
+}
+
+// countingFlushWriter records how many Write calls arrive, to prove streaming.
+type countingFlushWriter struct {
+	header  http.Header
+	buf     strings.Builder
+	writes  int
+	flushes int
+}
+
+func (c *countingFlushWriter) Header() http.Header {
+	if c.header == nil {
+		c.header = http.Header{}
+	}
+	return c.header
+}
+func (c *countingFlushWriter) WriteHeader(int) {}
+func (c *countingFlushWriter) Write(p []byte) (int, error) {
+	c.writes++
+	c.buf.Write(p)
+	return len(p), nil
+}
+func (c *countingFlushWriter) Flush() { c.flushes++ }
+
+func TestFillerJSONStreams(t *testing.T) {
+	e, _ := newEnv()
+	e.only("filler")
+	j := trapped(t, e, "filler", visitor.Suspicious, world.KindAPI, "")
+	cw := &countingFlushWriter{}
+	e.serveAs(cw, request("GET"), j, "filler")
+	if cw.writes < 10 || cw.flushes < 10 {
+		t.Errorf("fillerJSON made %d writes / %d flushes, want many (streamed)", cw.writes, cw.flushes)
+	}
+	var v map[string]any
+	if err := json.Unmarshal([]byte(cw.buf.String()), &v); err != nil {
+		t.Fatalf("streamed JSON does not parse: %v", err)
+	}
+	if v["real"] != true {
+		t.Error("streamed JSON lost the original fields")
+	}
+	if n := len(cw.buf.String()); n < 300_000 {
+		t.Errorf("streamed JSON is only %d bytes", n)
 	}
 }

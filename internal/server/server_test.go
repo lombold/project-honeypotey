@@ -360,3 +360,93 @@ func parsePrefixes(t *testing.T, s string) []netip.Prefix {
 }
 
 var _ = context.Background
+
+func TestRedirectMazeRoutes(t *testing.T) {
+	s, _ := newServer(t, nil)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// A mid-maze hop must redirect again, to a relative /sso/continue on this host.
+	mid := s.MazeHop("/backup/", 3)
+	resp, err := noFollow.Get(srv.URL + mid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 || !strings.HasPrefix(loc, "/sso/continue?") {
+		t.Fatalf("mid hop: status %d, Location %q", resp.StatusCode, loc)
+	}
+
+	// The final hop must serve the real target page, not a 404.
+	last := s.MazeHop("/backup/", 1)
+	resp, err = noFollow.Get(srv.URL + last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "Index of /backup/") {
+		t.Fatalf("final hop: status %d, body %.80q", resp.StatusCode, body)
+	}
+
+	// A forged state must 404, never serve a target or crash.
+	resp, err = noFollow.Get(srv.URL + "/sso/continue?state=forged.AAAA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("forged state: status %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestIgnoredIPNotTrapped(t *testing.T) {
+	s, _ := newServer(t, func(c *config.Config) {
+		c.TrustedProxies = parsePrefixes(t, "127.0.0.1")
+		c.IgnoreIPs = parsePrefixes(t, "192.0.2.0/24")
+	})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	for _, path := range []string{"/backup/", "/api/v1/customers", "/intern/dokumente/BETR-1234"} {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("X-Forwarded-For", "192.0.2.50")
+		req.Header.Set("User-Agent", "ARTexBot/1.0")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	// No slot should ever be held for an ignored visitor.
+	if n := s.env.Slots.InUse(); n != 0 {
+		t.Errorf("%d slots held after ignored requests", n)
+	}
+	adm := httptest.NewServer(s.AdminHandler())
+	defer adm.Close()
+	resp, _ := http.Get(adm.URL + "/metrics")
+	m := readBodyString(resp)
+	if strings.Contains(m, `honeypotey_trap_total{trap="timing"}`) {
+		t.Errorf("ignored IP was given the timing trap:\n%s", m)
+	}
+}
+
+func TestAdminHasAllMetrics(t *testing.T) {
+	s, _ := newServer(t, nil)
+	adm := httptest.NewServer(s.AdminHandler())
+	defer adm.Close()
+	resp, _ := http.Get(adm.URL + "/metrics")
+	body := readBodyString(resp)
+	for _, name := range []string{"honeypotey_connections", "honeypotey_held_responses", "honeypotey_alerts_total"} {
+		if !strings.Contains(body, name) {
+			t.Errorf("/metrics is missing %s", name)
+		}
+	}
+}
+
+func readBodyString(resp *http.Response) string {
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return string(b)
+}

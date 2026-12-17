@@ -114,3 +114,6 @@ func (a *Alerter) Close() {
 	a.mu.Unlock()
 	<-a.done
 }
+
+// SetTransport replaces the HTTP transport, for tests.
+func (a *Alerter) SetTransport(rt http.RoundTripper) { a.client.Transport = rt }

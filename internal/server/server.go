@@ -41,9 +41,10 @@ type Server struct {
 	bw      *limits.Bandwidth
 	metrics *metrics
 
-	lastIP atomic.Pointer[string] // for tests
-	tlsSrv *http.Server
-	closed sync.Once
+	lastIP   atomic.Pointer[string] // for tests
+	tlsSrv   *http.Server
+	listener atomic.Pointer[limits.Listener]
+	closed   sync.Once
 }
 
 func New(cfg config.Config, logOut io.Writer) (*Server, error) {
@@ -91,21 +92,25 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	owner, kind, _ := s.world.Find(credentialText(r, body))
 
 	ignored := limits.Contains(s.cfg.IgnoreIPs, addr)
-	page := s.world.Respond(world.Request{
-		Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Form: form,
-		VisitorID: s.world.VisitorID(limits.Key(addr)), Credentials: presented(r, s.world, body),
-		FailedLogins: 0,
-	})
+
+	// maze is true, with the real destination path, for a /sso/continue hop.
+	page, maze, mazeTarget := s.pageFor(r, body, form, s.world.VisitorID(limits.Key(addr)), 0)
 
 	fields := map[string]any{
 		"ip": ipStr, "method": r.Method, "path": cut(r.URL.Path, 2048), "query": s.redact.Query(r.URL.RawQuery),
 		"user_agent": cut(r.UserAgent(), 400), "status": page.Status,
 	}
+	if maze {
+		fields["maze_target"] = cut(mazeTarget, 2048)
+	}
 
+	// Ignored addresses (the operator's own scanners) are logged, served the
+	// plain page, and never trapped, delayed or scored.
 	if ignored {
 		fields["ignored"] = true
-		res := s.env.Serve(w, r, trap.Job{Page: page, Visitor: visitor.Snapshot{Stage: visitor.Unknown}, Path: r.URL.Path})
-		fields["trap"] = res.Trap
+		n := writePage(w, page)
+		fields["status"] = page.Status
+		s.metrics.sent.Add(n)
 		s.logger.Log("request", fields)
 		return
 	}
@@ -117,8 +122,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// FailedLogins and attempt count come from the store, so rebuild the page
 	// only for the login path, where it matters.
 	if r.URL.Path == "/login" && r.Method == http.MethodPost {
-		page = s.world.Respond(world.Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Form: form,
-			VisitorID: snap.ID, Credentials: presented(r, s.world, body), FailedLogins: snap.FailedLogins})
+		page, _, _ = s.pageFor(r, body, form, snap.ID, snap.FailedLogins)
+		fields["status"] = page.Status
 	}
 
 	fields["visitor"] = snap.ID
@@ -127,6 +132,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.logger.Log("request", fields)
 	s.reactToSignals(snap, ipStr)
+
+	// A maze hop is the trap, so deliver it plainly without re-trapping.
+	if maze {
+		n := writePage(w, page)
+		s.metrics.sent.Add(n)
+		s.store.Finish(snap.ID, time.Now(), visitor.Outcome{Status: page.Status, Bytes: n})
+		return
+	}
 
 	job := trap.Job{Page: page, Visitor: snap, Path: r.URL.Path, Query: r.URL.RawQuery, Attempt: s.store.Attempt(snap.ID, r.URL.Path)}
 	chosen := s.env.Choose(r, job)
@@ -138,6 +151,46 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if res.Trap != "none" && res.Trap != "timing" {
 		s.logger.Log("trap_result", map[string]any{"visitor": snap.ID, "path": cut(r.URL.Path, 2048), "trap": res.Trap, "chosen": chosen, "bytes": res.Bytes, "held_ms": res.Held.Milliseconds(), "end": res.End})
 	}
+}
+
+// pageFor builds the page for a request. For a /sso/continue maze hop it
+// resolves the signed state: another redirect while hops remain, otherwise the
+// real target page. maze is true for a maze hop, with the target's path.
+func (s *Server) pageFor(r *http.Request, body []byte, form url.Values, visitorID string, failedLogins int) (page world.Page, maze bool, target string) {
+	if r.URL.Path == trap.MazePath {
+		tgt, left, ok := s.env.Resume(r.URL.Query().Get("state"))
+		if !ok {
+			return world.NotFound(), true, ""
+		}
+		if left > 0 {
+			return s.env.NextHop(tgt, left), true, tgt
+		}
+		tp, tq, _ := strings.Cut(tgt, "?")
+		q, _ := url.ParseQuery(tq)
+		return s.world.Respond(world.Request{Method: http.MethodGet, Path: tp, Query: q,
+			VisitorID: visitorID, Credentials: presented(r, s.world, body)}), true, tgt
+	}
+	return s.world.Respond(world.Request{
+		Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Form: form,
+		VisitorID: visitorID, Credentials: presented(r, s.world, body), FailedLogins: failedLogins,
+	}), false, ""
+}
+
+// MazeHop returns the path of a maze hop with the given hops remaining, for tests.
+func (s *Server) MazeHop(target string, hops int) string {
+	return s.env.NextHop(target, hops).Header.Get("Location")
+}
+
+func writePage(w http.ResponseWriter, p world.Page) int64 {
+	for k, vs := range p.Header {
+		w.Header()[k] = vs
+	}
+	if p.Status == 0 {
+		p.Status = 200
+	}
+	w.WriteHeader(p.Status)
+	n, _ := w.Write(p.Body)
+	return int64(n)
 }
 
 func (s *Server) reactToSignals(snap visitor.Snapshot, ip string) {
@@ -351,7 +404,9 @@ func (s *Server) listen(addr string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	return limits.Listen(inner, s.cfg.MaxConns, s.cfg.MaxConnsPerIP, s.cfg.TrustedProxies, s.bw), nil
+	l := limits.Listen(inner, s.cfg.MaxConns, s.cfg.MaxConnsPerIP, s.cfg.TrustedProxies, s.bw)
+	s.listener.CompareAndSwap(nil, l)
+	return l, nil
 }
 
 func (s *Server) sweepLoop(ctx context.Context, stop <-chan struct{}) {

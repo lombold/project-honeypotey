@@ -67,6 +67,9 @@ func redirect(status int, kind Kind, to string) Page {
 	return p
 }
 
+// NotFound returns a plain 404 page.
+func NotFound() Page { return notFound() }
+
 func notFound() Page {
 	return newPage(http.StatusNotFound, KindNotFound, typeHTML,
 		"<html>\n<head><title>404 Not Found</title></head>\n<body>\n<center><h1>404 Not Found</h1></center>\n<hr><center>nginx</center>\n</body>\n</html>\n")

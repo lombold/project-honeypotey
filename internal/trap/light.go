@@ -1,6 +1,7 @@
 package trap
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -200,7 +201,7 @@ func (e *Env) informational(w http.ResponseWriter, r *http.Request, j Job) Resul
 
 func (e *Env) filler(w http.ResponseWriter, r *http.Request, j Job) Result {
 	if j.Page.Kind == world.KindAPI {
-		return e.fillerJSON(w, j)
+		return e.fillerJSON(w, r, j)
 	}
 	ct := j.Page.Header.Get("Content-Type")
 	if ct != "" {
@@ -240,19 +241,41 @@ func (e *Env) streamFiller(w http.ResponseWriter, r *http.Request, j Job, size i
 	return written
 }
 
-func (e *Env) fillerJSON(w http.ResponseWriter, j Job) Result {
-	var doc map[string]any
-	if err := json.Unmarshal(j.Page.Body, &doc); err != nil {
-		doc = map[string]any{}
+func (e *Env) fillerJSON(w http.ResponseWriter, r *http.Request, j Job) Result {
+	// Keep the real object's fields, then stream a long "audit_log" array so
+	// nothing large is held in memory at once (one note per write).
+	base := bytes.TrimRight(j.Page.Body, " \t\r\n")
+	if len(base) == 0 || base[len(base)-1] != '}' {
+		base = []byte("{}")
 	}
-	notes := make([]string, 0, 400)
-	for len(notes) < 400 {
-		notes = append(notes, string(e.World.Filler(fmt.Sprintf("%s#%d", j.Path, len(notes)), 1000)))
+	prefix := base[:len(base)-1]
+	if len(prefix) > 1 { // non-empty object: add a comma before our field
+		prefix = append(prefix, ',')
 	}
-	doc["audit_log"] = notes
-	body, _ := json.MarshalIndent(doc, "", "  ")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(j.Page.Status)
-	n, _ := w.Write(body)
-	return Result{Trap: "filler", Bytes: int64(n), End: "complete"}
+	flusher, _ := w.(http.Flusher)
+	total, _ := w.Write(append(prefix, []byte("\n\"audit_log\":[")...))
+	written := 0
+	for i := 0; written < fillerTarget; i++ {
+		if r.Context().Err() != nil {
+			break
+		}
+		note, _ := json.Marshal(string(e.World.Filler(fmt.Sprintf("%s#%d", j.Path, i), 1000)))
+		sep := []byte("\n")
+		if i > 0 {
+			sep = []byte(",\n")
+		}
+		a, _ := w.Write(sep)
+		b, err := w.Write(note)
+		written += a + b
+		if err != nil {
+			break
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	n, _ := w.Write([]byte("]}\n"))
+	return Result{Trap: "filler", Bytes: int64(total + written + n), End: "complete"}
 }
