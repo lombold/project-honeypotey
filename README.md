@@ -200,3 +200,7 @@ lines give you the linked IPs, user agents and timeline to attach.
 
 The BACS report warns that many copies of these tools are circulating with
 malware added. Never download an AOF from an unknown source.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
