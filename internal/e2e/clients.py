@@ -19,14 +19,47 @@ for _ in range(6):
     except Exception:
         pass
 
+import re as _re
+
+def fetch(path):
+    try:
+        req = urllib.request.Request(BASE + path, headers={"User-Agent": AOF})
+        return urllib.request.urlopen(req, timeout=10).read().decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+def discover(suffixes):
+    # walk a few backup folders to find a real file with one of these suffixes
+    seen, queue = set(), ["/backup/"]
+    while queue and len(seen) < 60:
+        d = queue.pop(0)
+        if d in seen:
+            continue
+        seen.add(d)
+        for href in _re.findall(r'href="(/backup/[^"]+)"', fetch(d)):
+            if any(href.endswith(x) for x in suffixes):
+                return href
+            if href.endswith("/") and href not in seen:
+                queue.append(href)
+    return None
+
+gz = discover([".gz"]) or "/backup/missing.gz"
+log = discover([".log", ".csv", ".sql"]) or "/backup/missing.log"
+zip_ = discover([".zip"]) or "/backup/missing.zip"
+# a real internal document id from the intranet, via a secret file's clue
+doc = "/intern/dokumente/BETR-1234"
+m = _re.search(r"/intern/dokumente/[A-Z]+-\d{4}", fetch("/.env"))
+if m:
+    doc = m.group(0)
+
 TARGETS = {
     "secret (.env)": "/.env",
     "listing": "/backup/",
     "api": "/api/v1/customers",
-    "download .gz": "/backup/kunden.sql.gz",
-    "download .zip": "/backup/kunden.zip",
-    "log (.log)": "/backup/app.log",
-    "document": "/intern/dokumente/BETR-1234",
+    "download .gz": gz,
+    "download .zip": zip_,
+    "log/csv/sql": log,
+    "document": doc,
     "unknown": "/wp-admin/setup.php",
 }
 

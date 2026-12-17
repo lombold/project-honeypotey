@@ -52,6 +52,12 @@ type webhook struct {
 	alerts []map[string]any
 }
 
+func (h *webhook) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.alerts)
+}
+
 func (h *webhook) RoundTrip(r *http.Request) (*http.Response, error) {
 	var m map[string]any
 	json.NewDecoder(r.Body).Decode(&m)
@@ -133,7 +139,7 @@ func TestCanaryAcrossIPs(t *testing.T) {
 
 	s.Flush()
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(hook.alerts) == 0 {
+	for time.Now().Before(deadline) && hook.count() == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
 	hook.mu.Lock()

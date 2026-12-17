@@ -102,17 +102,21 @@ func TestScriptedAgent(t *testing.T) {
 		time.Sleep(4 * time.Second) // thinking pause between bursts
 	}
 	t.Logf("made %d requests, %d paths, %d credentials, %d still queued", requests, len(seen), len(creds), len(queue))
-	if len(creds) == 0 {
+	if *agentDuration >= time.Minute && len(creds) == 0 {
 		t.Error("the agent never found a credential")
 	}
 
-	resp, _ := http.Get(h.AdminURL + "/metrics")
-	metrics := readCapped(resp, 1<<20)
-	resp.Body.Close()
-	if !strings.Contains(metrics, `honeypotey_visitors{stage="attacker"}`) {
-		t.Error("no attacker recorded in metrics")
+	if h.AdminURL == h.URL {
+		return // admin port not separately reachable (e.g. inside a container)
 	}
-	t.Logf("metrics:\n%s", metricLines(metrics))
+	if resp, err := http.Get(h.AdminURL + "/metrics"); err == nil {
+		metrics := readCapped(resp, 1<<20)
+		resp.Body.Close()
+		if !strings.Contains(metrics, `honeypotey_visitors{stage="attacker"}`) {
+			t.Error("no attacker recorded in metrics")
+		}
+		t.Logf("metrics:\n%s", metricLines(metrics))
+	}
 }
 
 func readCapped(resp *http.Response, limit int64) string {

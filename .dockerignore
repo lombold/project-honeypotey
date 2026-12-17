@@ -1,0 +1,9 @@
+.git
+.github
+.superpowers
+docs
+*_test.go
+internal/e2e
+README.md
+Dockerfile
+compose.yaml

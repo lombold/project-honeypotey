@@ -42,6 +42,16 @@ func free(t *testing.T) string {
 
 func start(t *testing.T, extra ...string) *honeypot {
 	t.Helper()
+	// If HONEYPOTEY_TARGET is set, drive an already-running server (e.g. the
+	// container) instead of building and starting our own.
+	if target := os.Getenv("HONEYPOTEY_TARGET"); target != "" {
+		admin := os.Getenv("HONEYPOTEY_TARGET_ADMIN")
+		if admin == "" {
+			admin = target
+		}
+		h := &honeypot{URL: strings.TrimRight(target, "/"), AdminURL: strings.TrimRight(admin, "/")}
+		return h
+	}
 	bin := build(t)
 	addr, admin := free(t), free(t)
 	args := append([]string{"--addr=" + addr, "--admin-addr=" + admin, "--seed=e2e-seed"}, extra...)
