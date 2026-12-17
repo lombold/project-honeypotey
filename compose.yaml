@@ -1,0 +1,28 @@
+# A hardened way to run the honeypot. Put it on its own address, on a network
+# with no path to real systems, and block outgoing traffic except to your
+# alert webhook.
+services:
+  honeypotey:
+    build: .
+    image: honeypotey:latest
+    restart: unless-stopped
+    environment:
+      # Set a stable secret so fake content and credentials survive a restart.
+      HONEYPOTEY_SEED: "change-me-to-a-long-random-string"
+      # HONEYPOTEY_COMPANY_NAME: "Example Logistik AG"
+      # HONEYPOTEY_WEBHOOK_URL: "https://hooks.example/your-endpoint"
+      # HONEYPOTEY_TRUSTED_PROXIES: "10.0.0.0/8"   # only if behind a proxy
+      # HONEYPOTEY_IGNORE_IPS: "192.0.2.0/24"      # your own scanners
+    ports:
+      - "8080:8080"
+      # - "8443:8443"
+      # The admin port stays bound to localhost inside the container and is
+      # not published, so metrics and health are not exposed to the internet.
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    pids_limit: 4096
+    logging:
+      driver: json-file
+      options: {max-size: "50m", max-file: "5"}
