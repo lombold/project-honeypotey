@@ -23,7 +23,12 @@ const fillerTarget = 450_000
 
 // Serve delivers the job through its chosen trap and reports the result.
 func (e *Env) Serve(w http.ResponseWriter, r *http.Request, j Job) Result {
-	name := e.Choose(r, j)
+	return e.serveAs(w, r, j, e.Choose(r, j))
+}
+
+// serveAs delivers the job through the named trap. "none" and "timing" need no
+// slot; every other trap holds one while it runs.
+func (e *Env) serveAs(w http.ResponseWriter, r *http.Request, j Job, name string) Result {
 	if name == "none" {
 		return e.plain(w, j, "none")
 	}
@@ -32,7 +37,6 @@ func (e *Env) Serve(w http.ResponseWriter, r *http.Request, j Job) Result {
 		return e.plain(w, j, "none")
 	}
 	defer release()
-
 	switch name {
 	case "timing":
 		if err := e.pause(r, j); err != nil {
@@ -49,9 +53,14 @@ func (e *Env) Serve(w http.ResponseWriter, r *http.Request, j Job) Result {
 		return e.informational(w, r, j)
 	case "filler":
 		return e.filler(w, r, j)
-	default:
-		return e.heavy(w, r, j, name) // drip, endless, bomb (task 8)
+	case "drip":
+		return e.drip(w, r, j)
+	case "endless":
+		return e.endless(w, r, j)
+	case "bomb":
+		return e.bomb(w, r, j)
 	}
+	return e.plain(w, j, "none")
 }
 
 func writePage(w http.ResponseWriter, p world.Page) int64 {

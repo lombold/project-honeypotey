@@ -19,6 +19,19 @@ type Env struct {
 	MaxTime  time.Duration
 	MaxBytes int64
 	Disabled map[string]bool
+
+	// StallTimeout drops a client that stops reading mid-response (default 30s).
+	StallTimeout time.Duration
+	// now and deadline are injected in tests; nil means the real clock.
+	now      func() time.Time
+	deadline func(http.ResponseWriter, time.Time) error
+}
+
+func (e *Env) clock() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
 }
 
 // Job is one page to deliver.
