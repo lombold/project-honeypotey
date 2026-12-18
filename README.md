@@ -21,6 +21,91 @@ nothing, while Honeypotey raises a precise alarm the moment it is sure.
 real organisation.** Ordinary visitors and well-behaved crawlers only ever see
 normal pages.
 
+## An attack, step by step
+
+A typical run of an attacking agent, and what Honeypotey does to it at each
+step. The caller never sees an obvious block; it just gets slower, more
+confused and better identified.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Malicious caller<br/>198.51.100.23
+    participant B as Same caller, new IP<br/>203.0.113.77
+    participant H as Honeypotey
+    participant O as You (log and webhook)
+
+    Note over A,H: Stage: unknown
+    A->>H: GET /robots.txt
+    H-->>A: 200, lists /admin/, /backup/, /intern/, /api/
+    A->>H: GET /.env
+    H->>O: stage_change: unknown → suspicious
+    H-->>A: 200, config with canary credentials made for this caller
+
+    Note over A,H: Stage: suspicious, light traps
+    A->>H: GET /backup/
+    loop Redirect maze, 5 to 12 hops
+        H-->>A: 301 / 302 / 307 / 308 to /sso/continue
+        A->>H: GET /sso/continue?state=…
+    end
+    H-->>A: 200, backup listing full of tempting files
+
+    Note over A,B: The caller switches to a new IP
+    B->>H: POST /login with the stolen password
+    H->>H: Read canary: issued to 198.51.100.23
+    H->>O: Alert: canary_used, both IPs linked
+    H->>O: Alert: visitor is now an attacker
+    H-->>B: 302 to /intern/, the login "works"
+
+    Note over B,H: Stage: attacker, all traps
+    B->>H: GET /.git/logs/HEAD
+    H-->>B: 503 with Retry-After (flaky)
+    B->>H: GET a .log file from /backup/
+    loop Drip, until the caller gives up or the time limit is reached
+        H-->>B: 1 to 16 bytes, then a pause of 1 to 3.5 s
+    end
+    B--xH: Gives up, with nothing of value
+
+    H->>O: visit_summary: linked IPs, evidence, time wasted
+```
+
+Which trap a caller meets depends on its stage, the page and the visitor, so
+another run may get an endless log, a huge document or a compression bomb
+instead. See [Traps](#traps) for the full list.
+
+### What the attacker sees
+
+The same steps replayed with `curl` against a local Honeypotey. The last
+download was held for 60 seconds and delivered 211 bytes; only the caller's own
+timeout ended it.
+
+![Terminal session: the attacker reads robots.txt and .env, follows nine redirects, logs in from a second IP address with the stolen password, gets a 503, and times out after 60 seconds with 211 of 8119 bytes](docs/images/attacker-terminal.png)
+
+In a browser, the fake company looks like an ordinary, slightly careless
+business:
+
+| Public homepage | Open backup folder |
+|---|---|
+| ![Homepage of the fictional Grattalp Logistik AG](docs/images/fake-homepage.png) | ![Directory listing with database dumps, mail archives and payroll files](docs/images/fake-backups.png) |
+
+<details>
+<summary>Staff intranet, reached with the canary password</summary>
+
+![Fake intranet listing documents on emergency access, networks and key management](docs/images/fake-intranet.png)
+
+</details>
+
+### What you see
+
+The log of that same session. Both addresses end up under one visitor, with the
+evidence and the time wasted.
+
+![Honeypotey log: stage changes from unknown to suspicious to attacker, the canary_used event linking both IP addresses, trap results, and a visit summary with 60 wasted seconds](docs/images/operator-log.png)
+
+*Screenshots are from a local test run. The company is fictional, the
+credentials are fake, and the IP addresses are reserved documentation
+addresses, simulated with `X-Forwarded-For`.*
+
 ## Quick start
 
 With Docker:
